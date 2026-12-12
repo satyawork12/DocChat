@@ -1,4 +1,5 @@
 import type { DocumentBriefResult, GroundedAnswerResult, LlmProvider, RetrievedContextInput } from './llm.js';
+import { isDocumentOverviewQuestion } from './rag.js';
 
 const STOP_WORDS = new Set([
   'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
@@ -113,6 +114,38 @@ export class LocalExtractiveLlmProvider implements LlmProvider {
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
     contexts: RetrievedContextInput[];
   }): Promise<GroundedAnswerResult> {
+    if (isDocumentOverviewQuestion(params.question) && params.contexts.length > 0) {
+      const topContexts = params.contexts.slice(0, 4);
+      const sections: string[] = [];
+      const citedIndices: number[] = [];
+
+      for (const ctx of topContexts) {
+        citedIndices.push(ctx.index);
+        if (ctx.chunkType === 'table') {
+          const tableLines = ctx.content
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const preview = tableLines.slice(0, 6).join('\n');
+          sections.push(
+            `**${ctx.documentTitle}** (v${ctx.versionNumber}, Page ${ctx.pageStart}${ctx.sectionTitle ? ` — ${ctx.sectionTitle}` : ''}) [${ctx.index}]:\n\n${preview}`
+          );
+        } else {
+          const snippet = ctx.content.replace(/\n+/g, ' ').trim().slice(0, 320);
+          sections.push(
+            `**${ctx.documentTitle}** (v${ctx.versionNumber}, Page ${ctx.pageStart}${ctx.sectionTitle ? ` — ${ctx.sectionTitle}` : ''}): ${snippet}${ctx.content.length > 320 ? '...' : ''} [${ctx.index}]`
+          );
+        }
+      }
+
+      return {
+        abstained: false,
+        abstentionReason: null,
+        answer: `Here is an overview from your active documents:\n\n${sections.join('\n\n')}`,
+        citedIndices,
+      };
+    }
+
     const qTokens = Array.from(new Set(tokenize(params.question)));
     if (qTokens.length === 0 || params.contexts.length === 0) {
       return {

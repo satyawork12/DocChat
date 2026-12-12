@@ -65,6 +65,37 @@ const STOP_WORDS = new Set([
   'and', 'or', 'not', 'but', 'if', 'about', 'into', 'tell', 'me', 'show',
 ]);
 
+export function isDocumentOverviewQuestion(question: string): boolean {
+  const q = question.trim().toLowerCase();
+  if (
+    /^(?:please\s+)?(?:summarize|summary|overview|tl;?dr|describe|explain)\b(?:\s+(?:of|about))?(?:\s+(?:this|the|my|all|these))?\s*(?:pdf|doc|document|documents|files?|contract|policy|report|manual|it|this)?[?.!]*$/i.test(
+      q
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:what(?:\s*(?:'s|is|are))?|tell\s+me)\s+(?:this|the|my|these)?\s*(?:pdf|doc|document|documents|files?|contract|policy|report|manual)\s*(?:is\s+)?(?:about|contains?|covers?|says?|includes?)[?.!]*$/i.test(
+      q
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\bwhat(?:\s*(?:'s|is))?\s+in\s+(?:this|the|my)\s+(?:pdf|doc|document|documents|files?)\b/i.test(q)
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:summarize|summary|key\s+(?:points|takeaways|topics|terms)|main\s+(?:points|topics))\b/i.test(q) &&
+    !/\b(refund|salary|ceo|address|password|wifi|parking)\b/i.test(q) &&
+    q.split(/\s+/).length <= 12
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function buildFtsQuery(question: string): { ftsQuery: string; terms: string[] } {
   const tokens = question
     .toLowerCase()
@@ -289,6 +320,52 @@ export class RagService {
 
     if (activeRows.length === 0) {
       return { contexts: [], maxVectorScore: 0, hasLexicalMatch: false, totalActiveChunks: 0 };
+    }
+
+    if (isDocumentOverviewQuestion(params.question)) {
+      const overviewParams: (string | number)[] = [params.userId];
+      let overviewScope = '';
+      if (params.documentScopeId) {
+        overviewScope = ' AND c.document_id = ?';
+        overviewParams.push(params.documentScopeId);
+      }
+
+      const overviewRows = this.appDb.db
+        .prepare(
+          `SELECT
+             c.id, c.document_id, d.title AS document_title,
+             c.version_id, dv.version_number,
+             c.page_start, c.page_end, c.section_title, c.chunk_type, c.content, c.embedding
+           FROM chunks c
+           JOIN document_versions dv ON dv.id = c.version_id
+           JOIN documents d ON d.id = c.document_id
+           WHERE c.user_id = ? AND dv.is_active = 1${overviewScope}
+           ORDER BY d.updated_at DESC, c.chunk_index ASC
+           LIMIT ?`
+        )
+        .all(...overviewParams, topK) as unknown as ActiveChunkRow[];
+
+      const contexts: RetrievedContextInput[] = overviewRows.map((row, idx) => ({
+        index: idx + 1,
+        chunkId: row.id,
+        documentId: row.document_id,
+        documentTitle: row.document_title,
+        versionId: row.version_id,
+        versionNumber: row.version_number,
+        pageStart: row.page_start,
+        pageEnd: row.page_end,
+        sectionTitle: row.section_title,
+        chunkType: row.chunk_type,
+        content: row.content,
+        score: 1,
+      }));
+
+      return {
+        contexts,
+        maxVectorScore: 1,
+        hasLexicalMatch: true,
+        totalActiveChunks: activeRows.length,
+      };
     }
 
     const [queryVec] = await this.llm.embedTexts([params.question]);

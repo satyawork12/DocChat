@@ -9,6 +9,7 @@ import { createApp, type AppInstance } from '../app.js';
 import { loadConfig } from '../config.js';
 import type { DocumentBriefResult, GroundedAnswerResult, LlmProvider, RetrievedContextInput } from '../services/llm.js';
 import { parseDocumentBuffer } from '../services/parser.js';
+import { isDocumentOverviewQuestion } from '../services/rag.js';
 
 /**
  * Deterministic local embedding + grounded answer provider for isolated CI-safe tests.
@@ -63,6 +64,16 @@ class DeterministicTestLlm implements LlmProvider {
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
     contexts: RetrievedContextInput[];
   }): Promise<GroundedAnswerResult> {
+    if (isDocumentOverviewQuestion(params.question) && params.contexts.length > 0) {
+      const top = params.contexts[0];
+      return {
+        abstained: false,
+        abstentionReason: null,
+        answer: `Overview of ${top.documentTitle} (v${top.versionNumber}): ${top.content.slice(0, 240)} [${top.index}]`,
+        citedIndices: [top.index],
+      };
+    }
+
     const testStop = new Set(['what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'does', 'and', 'the', 'for', 'are']);
     const qTokens = params.question
       .toLowerCase()
@@ -323,7 +334,23 @@ test('enforces strict multi-tenant isolation, active-version-only RAG, abstentio
   assert.equal(askPdfTable.data.assistantMessage.citations[0].chunkType, 'table');
   assert.equal(askPdfTable.data.assistantMessage.citations[0].pageStart, 1);
 
-  // 5. Alice asks an out-of-scope question -> must abstain rather than fabricate
+  // 5. Alice asks general overview questions ("what this pdf about", "summarize the pdf") -> returns grounded overview, does NOT abstain
+  const askOverview = await apiJson('POST', `/api/chats/${aliceThread.data.thread.id}/messages`, tokenA, {
+    question: 'what this pdf about',
+    documentScopeId: pdfDocId,
+  });
+  assert.equal(askOverview.status, 201);
+  assert.equal(askOverview.data.assistantMessage.abstained, false);
+  assert.ok(askOverview.data.assistantMessage.citations.length >= 1);
+
+  const askSummarize = await apiJson('POST', `/api/chats/${aliceThread.data.thread.id}/messages`, tokenA, {
+    question: 'summarize the pdf',
+    documentScopeId: pdfDocId,
+  });
+  assert.equal(askSummarize.status, 201);
+  assert.equal(askSummarize.data.assistantMessage.abstained, false);
+
+  // 6. Alice asks an out-of-scope question -> must abstain rather than fabricate
   const askMissing = await apiJson('POST', `/api/chats/${aliceThread.data.thread.id}/messages`, tokenA, {
     question: 'What is the CEO home street address and favorite color?',
   });
