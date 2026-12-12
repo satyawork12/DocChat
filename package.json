@@ -1,0 +1,20 @@
+{
+  "name": "virallens-doc-chat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-tenant RAG application for chatting with versioned, table-heavy documents",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c cyan,green \"npm run dev --workspace=@virallens/api\" \"npm run dev --workspace=@virallens/web\"",
+    "build": "npm run build --workspace=@virallens/shared && npm run build --workspace=@virallens/api && npm run build --workspace=@virallens/web",
+    "start": "concurrently -n API,WEB -c cyan,green \"npm run start --workspace=@virallens/api\" \"npm run start --workspace=@virallens/web\"",
+    "typecheck": "npm run typecheck --workspace=@virallens/shared && npm run typecheck --workspace=@virallens/api && npm run typecheck --workspace=@virallens/web",
+    "test": "npm test --workspace=@virallens/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
